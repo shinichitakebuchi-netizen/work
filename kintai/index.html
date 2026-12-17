@@ -36,53 +36,102 @@
   // このページのURL（GAS側で、アプリ内の移動先としてこのページを使う）
   var SHELL = location.origin + '/work/kintai/';
 
-  var frames = document.getElementById('frames');
+  var framesBox = document.getElementById('frames');
   var hud = document.getElementById('hud');
-  var cur = null;       // 表示中の画面
-  var next = null;      // 読み込み中の画面（読み終わるまで今の画面を見せておく）
-  var nextTimer = null;
+  var TABS = ['', 'koukyu', 'portal', 'admin'];   // 一度読み込んだら残しておく画面（ホーム・シフト・ポータル・管理）
+  var cache = {};       // page → { el:iframe, win:画面のwindow, ready:true/false }
+  var cur = null;       // 表示中 { page, el }
+  var pending = null;   // 読み込み中 { page, el }
+  var pendTimer = null;
+  var allowed = '';     // 使えるタブ（a＝管理、p＝ポータル）
+  var preloaded = false;
+  var ID = new URLSearchParams(location.search).get('id') || '';
 
-  function appUrl(id, page) {
+  function isTab(page) { return TABS.indexOf(page || '') >= 0; }
+  function appUrl(page) {
     var p = new URLSearchParams();
-    p.set('id', id);
+    p.set('id', ID);
     if (page) p.set('page', page);
     p.set('shell', SHELL);
     return EXEC + '?' + p.toString();
   }
-
-  // 読み込み終わった画面に切り替える（白い画面を見せない）
-  function swap() {
-    if (!next) return;
-    clearTimeout(nextTimer);
-    next.classList.remove('wait');
-    if (cur && cur !== next) cur.remove();
-    cur = next; next = null;
+  function makeFrame(page, hidden) {
+    var el = document.createElement('iframe');
+    el.title = '勤怠報告';
+    el.setAttribute('allow', 'geolocation; clipboard-write');
+    el.className = 'wait';
+    el.src = appUrl(page);
+    framesBox.appendChild(el);
+    return el;
+  }
+  // 画面を見せる（ほかは隠す。タブ以外の画面は閉じる）
+  function showFrame(page, el) {
+    if (cur && cur.el !== el) {
+      if (isTab(cur.page) && cache[cur.page] && cache[cur.page].el === cur.el) cur.el.classList.add('wait');
+      else cur.el.remove();
+    }
+    el.classList.remove('wait');
+    cur = { page: page, el: el };
     hud.classList.add('off');
+  }
+  function finishPending() {
+    if (!pending) return;
+    clearTimeout(pendTimer);
+    var p = pending; pending = null;
+    showFrame(p.page, p.el);
   }
 
   function open(page, push) {
-    var id = new URLSearchParams(location.search).get('id');
-    if (next) next.remove();
-    next = document.createElement('iframe');
-    next.title = '勤怠報告';
-    next.setAttribute('allow', 'geolocation; clipboard-write');
-    next.className = 'wait';
-    if (!cur) hud.classList.remove('off');
-    var me = next;
-    // 画面から「表示できた」の合図が来たら切り替える。来ないときの保険として、読み込み完了の少しあと／最長15秒で切り替える
-    next.addEventListener('load', function () { setTimeout(function () { if (next === me) swap(); }, 2500); });
-    nextTimer = setTimeout(function () { if (next === me) swap(); }, 15000);
-    next.src = appUrl(id, page);
-    frames.appendChild(next);
+    page = page || '';
     if (push) {
       var q = new URLSearchParams();
-      q.set('id', id);
+      q.set('id', ID);
       if (page) q.set('page', page);
-      history.pushState({ page: page || '' }, '', '?' + q.toString());
+      history.pushState({ page: page }, '', '?' + q.toString());
     }
+    if (pending) { if (!(isTab(pending.page) && cache[pending.page] && cache[pending.page].el === pending.el)) pending.el.remove(); pending = null; }
+    // 読み込み済みのタブは、すぐ切り替える（裏で最新にしてもらう）
+    var c = cache[page];
+    if (isTab(page) && c && c.ready) {
+      showFrame(page, c.el);
+      try { c.win.postMessage({ nk: 'shown' }, '*'); } catch (e) {}
+      return;
+    }
+    var el = (isTab(page) && c) ? c.el : makeFrame(page);
+    if (isTab(page) && !c) cache[page] = { el: el, win: null, ready: false };
+    if (!cur) hud.classList.remove('off');
+    pending = { page: page, el: el };
+    var me = pending;
+    // 合図が来ないときの保険：読み込み完了の少しあと／最長15秒で切り替える
+    el.addEventListener('load', function () { setTimeout(function () { if (pending === me) finishPending(); }, 2500); });
+    pendTimer = setTimeout(function () { if (pending === me) finishPending(); }, 15000);
   }
 
-  // アプリの中からの合図（go＝画面を移る、ready＝表示できた）
+  // 使っていないタブを裏で読み込んでおく（2回目からは一瞬で切り替わる）
+  function preload() {
+    if (preloaded) return;
+    preloaded = true;
+    var list = TABS.filter(function (t) {
+      if (cache[t]) return false;
+      if (t === 'portal') return allowed.indexOf('p') >= 0;
+      if (t === 'admin') return allowed.indexOf('a') >= 0;
+      return true;
+    });
+    var i = 0;
+    (function nextOne() {
+      if (i >= list.length) return;
+      var t = list[i++];
+      if (!cache[t]) cache[t] = { el: makeFrame(t), win: null, ready: false };
+      setTimeout(nextOne, 1200);
+    })();
+  }
+
+  // どの画面からの合図かを、window で見分ける
+  function entryOf(win) {
+    for (var k in cache) { if (cache[k].win === win) return k; }
+    return null;
+  }
+
   window.addEventListener('message', function (e) {
     var o = String(e.origin || '');
     if (!/\.googleusercontent\.com$/.test(o) && o !== 'https://script.google.com') return;
@@ -91,7 +140,16 @@
       try { e.source.postMessage({ nk: 'ok' }, '*'); } catch (err) {}
       open(String(d.page || ''), true);
     } else if (d.nk === 'ready') {
-      if (next) swap(); else hud.classList.add('off');
+      var page = (typeof d.page === 'string') ? d.page : null;
+      if (typeof d.tabs === 'string') allowed = d.tabs;
+      // 合図をくれた画面を覚える（タブなら、あとで「最新にして」と頼める）
+      if (page !== null && isTab(page)) {
+        if (!cache[page]) cache[page] = { el: null, win: null, ready: false };
+        cache[page].win = e.source; cache[page].ready = true;
+      }
+      if (pending && (page === null || page === pending.page)) finishPending();
+      else if (!pending) hud.classList.add('off');
+      setTimeout(preload, 1500);
     }
   });
 
@@ -100,12 +158,11 @@
     open(new URLSearchParams(location.search).get('page') || '', false);
   });
 
-  var q = new URLSearchParams(location.search);
-  if (!q.get('id')) {
+  if (!ID) {
     hud.classList.add('off');
     document.getElementById('err').style.display = 'block';
   } else {
-    open(q.get('page') || '', false);
+    open(new URLSearchParams(location.search).get('page') || '', false);
   }
 </script>
 </body>
