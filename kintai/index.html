@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#f5f6f8">
+<meta name="theme-color" content="#F2F2F7">
 <title>勤怠報告</title>
 <link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
@@ -12,13 +12,23 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <style>
-  html, body { margin:0; height:100%; background:#f5f6f8; }
-  iframe { position:fixed; inset:0; width:100%; height:100%; border:0; display:block; }
-  #err { display:none; font-family:-apple-system,"Hiragino Kaku Gothic ProN",sans-serif; padding:24px; text-align:center; color:#991b1b; }
+  html, body { margin:0; height:100%; background:#F2F2F7; }
+  iframe { position:fixed; inset:0; width:100%; height:100%; border:0; display:block; background:#F2F2F7; }
+  iframe.wait { visibility:hidden; }
+  #err { display:none; font-family:-apple-system,"Hiragino Sans","Hiragino Kaku Gothic ProN",sans-serif; padding:24px; text-align:center; color:#D70015; }
+  /* 読み込み中（アプリと同じ小さなポップアップ） */
+  #hud { position:fixed; inset:0; z-index:10; display:flex; align-items:center; justify-content:center; }
+  #hud.off { display:none; }
+  #hud .box { width:132px; height:132px; border-radius:16px; background:rgba(229,229,234,.95); box-shadow:0 8px 28px rgba(0,0,0,.12);
+    display:flex; flex-direction:column; align-items:center; justify-content:center; gap:14px;
+    font-family:-apple-system,"Hiragino Sans","Hiragino Kaku Gothic ProN",sans-serif; font-size:15px; font-weight:600; color:#3C3C43; }
+  #hud .spin { width:30px; height:30px; box-sizing:border-box; border-radius:50%; border:3px solid rgba(60,60,67,.18); border-top-color:#3C3C43; animation:spin .9s linear infinite; }
+  @keyframes spin { to { transform:rotate(360deg); } }
 </style>
 </head>
 <body>
-<iframe id="app" title="勤怠報告" allow="geolocation; clipboard-write"></iframe>
+<div id="frames"></div>
+<div id="hud" role="status" aria-live="polite"><div class="box"><div class="spin"></div>読み込み中</div></div>
 <div id="err">URLに ?id= がありません。配られたURLから開いてください。</div>
 <script>
   // 勤怠アプリ（GAS）の公開URL
@@ -26,15 +36,76 @@
   // このページのURL（GAS側で、アプリ内の移動先としてこのページを使う）
   var SHELL = location.origin + '/work/kintai/';
 
+  var frames = document.getElementById('frames');
+  var hud = document.getElementById('hud');
+  var cur = null;       // 表示中の画面
+  var next = null;      // 読み込み中の画面（読み終わるまで今の画面を見せておく）
+  var nextTimer = null;
+
+  function appUrl(id, page) {
+    var p = new URLSearchParams();
+    p.set('id', id);
+    if (page) p.set('page', page);
+    p.set('shell', SHELL);
+    return EXEC + '?' + p.toString();
+  }
+
+  // 読み込み終わった画面に切り替える（白い画面を見せない）
+  function swap() {
+    if (!next) return;
+    clearTimeout(nextTimer);
+    next.classList.remove('wait');
+    if (cur && cur !== next) cur.remove();
+    cur = next; next = null;
+    hud.classList.add('off');
+  }
+
+  function open(page, push) {
+    var id = new URLSearchParams(location.search).get('id');
+    if (next) next.remove();
+    next = document.createElement('iframe');
+    next.title = '勤怠報告';
+    next.setAttribute('allow', 'geolocation; clipboard-write');
+    next.className = 'wait';
+    if (!cur) hud.classList.remove('off');
+    var me = next;
+    // 画面から「表示できた」の合図が来たら切り替える。来ないときの保険として、読み込み完了の少しあと／最長15秒で切り替える
+    next.addEventListener('load', function () { setTimeout(function () { if (next === me) swap(); }, 2500); });
+    nextTimer = setTimeout(function () { if (next === me) swap(); }, 15000);
+    next.src = appUrl(id, page);
+    frames.appendChild(next);
+    if (push) {
+      var q = new URLSearchParams();
+      q.set('id', id);
+      if (page) q.set('page', page);
+      history.pushState({ page: page || '' }, '', '?' + q.toString());
+    }
+  }
+
+  // アプリの中からの合図（go＝画面を移る、ready＝表示できた）
+  window.addEventListener('message', function (e) {
+    var o = String(e.origin || '');
+    if (!/\.googleusercontent\.com$/.test(o) && o !== 'https://script.google.com') return;
+    var d = e.data || {};
+    if (d.nk === 'go') {
+      try { e.source.postMessage({ nk: 'ok' }, '*'); } catch (err) {}
+      open(String(d.page || ''), true);
+    } else if (d.nk === 'ready') {
+      if (next) swap(); else hud.classList.add('off');
+    }
+  });
+
+  // 戻る・進む（ブラウザやスワイプ）
+  window.addEventListener('popstate', function () {
+    open(new URLSearchParams(location.search).get('page') || '', false);
+  });
+
   var q = new URLSearchParams(location.search);
-  var p = new URLSearchParams();
-  ['id', 'page'].forEach(function (k) { if (q.get(k)) p.set(k, q.get(k)); });
-  if (!p.get('id')) {
-    document.getElementById('app').style.display = 'none';
+  if (!q.get('id')) {
+    hud.classList.add('off');
     document.getElementById('err').style.display = 'block';
   } else {
-    p.set('shell', SHELL);
-    document.getElementById('app').src = EXEC + '?' + p.toString();
+    open(q.get('page') || '', false);
   }
 </script>
 </body>
